@@ -1,6 +1,6 @@
 TARGET	:= radiusd
 SOURCES := acct.c auth.c client.c crypt.c files.c \
-		  listen.c  mainconfig.c modules.c modcall.c \
+		  listen.c listen_drop.c mainconfig.c modules.c modcall.c \
 		  radiusd.c state.c stats.c connection.c \
 		  session.c threads.c channel.c \
 		  process.c realms.c detail.c
