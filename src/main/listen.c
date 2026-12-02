@@ -2446,6 +2446,7 @@ static int auth_socket_recv(rad_listen_t *listener)
 	TALLOC_CTX	*ctx;
 	decode_fail_t	reason;
 
+	src_ipaddr.af = AF_UNSPEC;	/* rad_recv_header() leaves it for an unknown family */
 	rcode = rad_recv_header(listener->fd, &src_ipaddr, &src_port, &code);
 	if (rcode < 0) return 0;
 
@@ -2586,6 +2587,7 @@ static int acct_socket_recv(rad_listen_t *listener)
 	TALLOC_CTX	*ctx;
 	decode_fail_t	reason;
 
+	src_ipaddr.af = AF_UNSPEC;	/* rad_recv_header() leaves it for an unknown family */
 	rcode = rad_recv_header(listener->fd, &src_ipaddr, &src_port, &code);
 	if (rcode < 0) return 0;
 
