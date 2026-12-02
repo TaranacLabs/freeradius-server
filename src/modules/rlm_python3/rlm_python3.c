@@ -328,20 +328,20 @@ static void mod_vptuple(TALLOC_CTX *ctx, REQUEST *request, VALUE_PAIR **vps, PyO
 			pOp = PyTuple_GET_ITEM(pTupleElement, 1);
 			if (PyUnicode_CheckExact(pOp)) {
 				if (!(op = fr_str2int(fr_tokens, PyUnicode_AsUTF8(pOp), 0))) {
-					ERROR("%s - Invalid operator %s:%s %s %s, falling back to '='",
-					      funcname, list_name, s1, PyUnicode_AsUTF8(pOp), s2);
+					ERROR("%s - Invalid operator %s:%s %s, falling back to '='",
+					      funcname, list_name, s1, PyUnicode_AsUTF8(pOp));
 					op = T_OP_EQ;
 				}
 			} else if (PyLong_Check(pOp)) {
 				op	= PyLong_AsLong(pOp);
 				if (!fr_int2str(fr_tokens, op, NULL)) {
-					ERROR("%s - Invalid operator %s:%s %i %s, falling back to '='",
-					      funcname, list_name, s1, op, s2);
+					ERROR("%s - Invalid operator %s:%s %i, falling back to '='",
+					      funcname, list_name, s1, op);
 					op = T_OP_EQ;
 				}
 			} else {
-				ERROR("%s - Invalid operator type for %s:%s ? %s, using default '='",
-				      funcname, list_name, s1, s2);
+				ERROR("%s - Invalid operator type for %s:%s, using default '='",
+				      funcname, list_name, s1);
 			}
 		}
 
