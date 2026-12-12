@@ -68,6 +68,9 @@ typedef struct rlm_eap_teap_t {
 	bool		identity_type_required[2];
 	char const	*identity_type_name;
 
+	char const	*optional_method_failure_name;
+	int		optional_method_failure;
+
 	/*
 	 *	Virtual server for inner tunnel session.
 	 */
@@ -84,10 +87,17 @@ static CONF_PARSER module_config[] = {
 	{ "authority_identity", FR_CONF_OFFSET(PW_TYPE_STRING | PW_TYPE_REQUIRED, rlm_eap_teap_t, authority_identity), NULL },
 	{ "virtual_server", FR_CONF_OFFSET(PW_TYPE_STRING, rlm_eap_teap_t, virtual_server), NULL },
 	{ "identity_types", FR_CONF_OFFSET(PW_TYPE_STRING, rlm_eap_teap_t, identity_type_name), NULL },
+	{ "optional_method_failure", FR_CONF_OFFSET(PW_TYPE_STRING, rlm_eap_teap_t, optional_method_failure_name), "reject" },
 
 	{ "user_eap_type", FR_CONF_OFFSET(PW_TYPE_STRING, rlm_eap_teap_t, user_method_name), .dflt = "" },
 	{ "machine_eap_type", FR_CONF_OFFSET(PW_TYPE_STRING, rlm_eap_teap_t, machine_method_name), .dflt = "" },
 	CONF_PARSER_TERMINATOR
+};
+
+static const FR_NAME_NUMBER optional_method_failure_table[] = {
+	{ "reject",	EAP_TEAP_OPTIONAL_FAILURE_REJECT },
+	{ "continue",	EAP_TEAP_OPTIONAL_FAILURE_CONTINUE },
+	{ NULL, 0 }
 };
 
 static const bool allowed[PW_EAP_MAX_TYPES] = {
@@ -189,6 +199,13 @@ static int mod_instantiate(CONF_SECTION *cs, void **instance)
 		return -1;
 	}
 
+	inst->optional_method_failure = fr_str2int(optional_method_failure_table, inst->optional_method_failure_name, -1);
+	if (inst->optional_method_failure < 0) {
+		cf_log_err_cs(cs, "Invalid value for optional_method_failure = '%s' - expected 'reject' or 'continue'",
+			      inst->optional_method_failure_name);
+		return -1;
+	}
+
 	/*
 	 *	Parse default identities
 	 */
@@ -281,6 +298,7 @@ static teap_tunnel_t *teap_alloc(TALLOC_CTX *ctx, rlm_eap_teap_t *inst)
 	t->copy_request_to_tunnel = inst->copy_request_to_tunnel;
 	t->use_tunneled_reply = inst->use_tunneled_reply;
 	t->virtual_server = inst->virtual_server;
+	t->optional_method_failure = inst->optional_method_failure;
 	return t;
 }
 

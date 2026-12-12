@@ -109,6 +109,14 @@ typedef struct teap_imck_t {
 	uint8_t		cmk[EAP_TEAP_CMK_LEN];
 } CC_HINT(__packed__) teap_imck_t;
 
+/*
+ *	What to do when an optional inner method fails.
+ */
+typedef enum {
+	EAP_TEAP_OPTIONAL_FAILURE_REJECT = 0,	//!< reject the session
+	EAP_TEAP_OPTIONAL_FAILURE_CONTINUE	//!< finish the session on the previous method(s)
+} eap_teap_optional_failure_t;
+
 typedef struct {
 	bool		required;		//!< require (or not) if we send it
 	bool		sent;			//!< did we send it?
@@ -146,6 +154,10 @@ typedef struct teap_tunnel_t {
 	bool			result_final;
 	bool			auto_chain;		//!< do we automatically chain identities
 	bool			sent_basic_password;
+
+	int			optional_method_failure; //!< eap_teap_optional_failure_t
+	bool			optional_failed;	//!< an optional method failed, the session continues without it
+	bool			optional_failure_sent;	//!< sent Intermediate-Result = Failure for it, waiting for the peer
 
 	bool			sent_crypto_binding;	//!< a Crypto-Binding request is outstanding
 	uint8_t			crypto_binding_nonce[32]; //!< nonce sent in last Crypto-Binding request

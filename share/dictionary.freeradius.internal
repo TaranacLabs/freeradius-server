@@ -1025,6 +1025,12 @@ VALUE	TEAP-Type-User			EAP-MSCHAPv2		26
 VALUE	TEAP-Type-User			MSCHAPv2		26
 
 #
+#	Not an EAP type: the optional method failed, and the session
+#	continued without it (optional_method_failure = continue).
+#
+VALUE	TEAP-Type-User			Failed			256
+
+#
 #  TEAP Machine
 #
 VALUE	TEAP-Type-Machine		None			0
@@ -1101,3 +1107,9 @@ VALUE	TEAP-Type-Machine		TEAP			55
 #
 VALUE	TEAP-Type-Machine		EAP-MSCHAPv2		26
 VALUE	TEAP-Type-Machine		MSCHAPv2		26
+
+#
+#	Not an EAP type: the optional method failed, and the session
+#	continued without it (optional_method_failure = continue).
+#
+VALUE	TEAP-Type-Machine		Failed			256

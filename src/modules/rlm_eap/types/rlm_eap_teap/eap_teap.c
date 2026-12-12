@@ -27,6 +27,7 @@ RCSID("$Id$")
  */
 #define TEAP_TYPE_NONE		0
 #define TEAP_TYPE_NAK		3
+#define TEAP_TYPE_FAILED	256	/* not an EAP type: an optional method failed */
 
 #define EAPTLS_MPPE_KEY_LEN 32
 
@@ -569,7 +570,11 @@ unexpected:
 	 *	= Failure followed by Result = Success passed this check.
 	 */
 	if (iresult_status) {
-		if (iresult_status == EAP_TEAP_TLV_RESULT_FAILURE) {
+		/*
+		 *	The peer answers our Intermediate-Result = Failure for a failed optional
+		 *	method with its own result (RFC 9930 section 3.6.2).  That is expected.
+		 */
+		if ((iresult_status == EAP_TEAP_TLV_RESULT_FAILURE) && !t->optional_failure_sent) {
 			if (error) {
 				REDEBUG("Phase 2: Received Intermediate-Result TLV from peer which indicates failure with error %u.  Rejecting request.", error);
 			} else {
@@ -578,7 +583,7 @@ unexpected:
 			return RLM_MODULE_REJECT;
 		}
 
-		if (iresult_status != EAP_TEAP_TLV_RESULT_SUCCESS) {
+		if ((iresult_status != EAP_TEAP_TLV_RESULT_SUCCESS) && (iresult_status != EAP_TEAP_TLV_RESULT_FAILURE)) {
 		unknown_iresult_value:
 			REDEBUG("Phase 2: Received Intermediate-Result TLV from peer with unknown value %u.  Rejecting request.", iresult_status);
 			return RLM_MODULE_REJECT;
@@ -620,6 +625,12 @@ unexpected:
 		}
 		break;
 	case AUTHENTICATION:
+		/*
+		 *	An Intermediate-Result = Failure may carry an Error TLV explaining it
+		 *	(RFC 9930 section 4.2.11).
+		 */
+		if (t->optional_failure_sent) present &= ~(1 << EAP_TEAP_TLV_ERROR);
+
 		if (present & ~((1 << EAP_TEAP_TLV_EAP_PAYLOAD) | (1 << EAP_TEAP_TLV_CRYPTO_BINDING) | (1 << EAP_TEAP_TLV_INTERMED_RESULT) | (1 << EAP_TEAP_TLV_RESULT) | (1 << EAP_TEAP_TLV_BASIC_PASSWORD_AUTH_RESP))) {
 			REDEBUG("Phase 2: Unexpected TLVs in authentication stage");
 			return RLM_MODULE_REJECT;
@@ -1231,6 +1242,48 @@ static rlm_rcode_t CC_HINT(nonnull) process_reply(eap_handler_t *eap_session,
 
 	case PW_CODE_ACCESS_REJECT:
 		RDEBUG("Phase 2: Got tunneled Access-Reject");
+
+		/*
+		 *	An optional method (e.g. "user" in identity_types = "machine,?user") failed
+		 *	after a previous method succeeded.  RFC 9930 section 3.6.2: "The result of
+		 *	failure of an EAP authentication does not always imply a failure of the
+		 *	overall authentication."  If so configured, finish the session on the
+		 *	previous method(s), and let policy see what happened through
+		 *	&session-state:TEAP-Type-{Machine,User} = Failed.
+		 *
+		 *	A failed method has no Crypto-Binding (section 6.2.4), and a Crypto-Binding
+		 *	must be accompanied by Intermediate-Result = Success (section 4.2.13).  So we
+		 *	send Intermediate-Result = Failure on its own here, and Crypto-Binding +
+		 *	Result = Success once the peer has answered it (eap_teap_process_tlvs()).
+		 *	The failed method derives no keys, so the Crypto-Binding is keyed with the
+		 *	last successful round.
+		 *
+		 *	Only the last method may fail this way: no further Identity-Type may be
+		 *	queued.
+		 */
+		if ((t->optional_method_failure == EAP_TEAP_OPTIONAL_FAILURE_CONTINUE) &&
+		    t->authenticated && !t->result_final &&
+		    ((t->identity_type == EAP_TEAP_IDENTITY_TYPE_USER) || (t->identity_type == EAP_TEAP_IDENTITY_TYPE_MACHINE)) &&
+		    !t->identity_types[t->identity_type].required &&
+		    !fr_pair_find_by_num(request->state, PW_EAP_TEAP_TLV_IDENTITY_TYPE, VENDORPEC_FREERADIUS, TAG_ANY)) {
+			RWDEBUG("Phase 2: Optional %s method failed - continuing with the previous method(s)",
+				(t->identity_type == EAP_TEAP_IDENTITY_TYPE_USER) ? "User" : "Machine");
+
+			vp = fr_pair_afrom_num(request->state_ctx,
+					       (t->identity_type == EAP_TEAP_IDENTITY_TYPE_MACHINE) ? PW_TEAP_TYPE_MACHINE : PW_TEAP_TYPE_USER, 0);
+			if (vp) {
+				vp->vp_integer = TEAP_TYPE_FAILED;
+				fr_pair_add(&request->state, vp);
+			}
+
+			t->optional_failed = true;
+			t->optional_failure_sent = true;
+			t->sent_basic_password = false;
+
+			eap_teap_append_result(request, tls_session, PW_CODE_ACCESS_REJECT);
+			rcode = RLM_MODULE_HANDLED;
+			break;
+		}
 
 	fail:
 		eap_teap_append_result(request, tls_session, PW_CODE_ACCESS_REJECT);
@@ -1988,7 +2041,12 @@ static PW_CODE eap_teap_process_tlvs(REQUEST *request, eap_handler_t *eap_sessio
 				break;
 
 			case EAP_TEAP_TLV_INTERMED_RESULT:
-				if (vp->vp_short != EAP_TEAP_TLV_RESULT_SUCCESS) {
+				if (t->optional_failure_sent) {
+					RDEBUG("Phase 2: Peer answered Intermediate-Result = Failure for the optional method with %s",
+					       (vp->vp_short == EAP_TEAP_TLV_RESULT_SUCCESS) ? "Success" : "Failure");
+					gotintermedresult = true;
+
+				} else if (vp->vp_short != EAP_TEAP_TLV_RESULT_SUCCESS) {
 					REDEBUG("Phase 2: Peer sent Intermediate-Result = Failure - rejecting the session");
 					code = PW_CODE_ACCESS_REJECT;
 				} else {
@@ -2022,10 +2080,39 @@ static PW_CODE eap_teap_process_tlvs(REQUEST *request, eap_handler_t *eap_sessio
 	}
 
 	/*
+	 *	The peer has answered our Intermediate-Result = Failure for the failed
+	 *	optional method.  Finish with Crypto-Binding + Result = Success.
+	 */
+	if (t->optional_failure_sent) {
+		if (!gotintermedresult || gotcryptobinding ||
+		    fr_pair_find_by_num(fake->packet->vps, PW_EAP_MESSAGE, 0, TAG_ANY) ||
+		    fr_pair_find_by_num(fake->packet->vps, PW_USER_PASSWORD, 0, TAG_ANY)) {
+			REDEBUG("Phase 2: Expected only Intermediate-Result in reply to Intermediate-Result = Failure - rejecting the session");
+			talloc_free(fake);
+			return PW_CODE_ACCESS_REJECT;
+		}
+
+		t->optional_failure_sent = false;
+
+		eap_teap_append_crypto_binding(request, tls_session);
+
+		t->result_final = true;
+		eap_teap_append_result(request, tls_session, PW_CODE_ACCESS_ACCEPT);
+
+		tls_session->authentication_success = true;
+
+		talloc_free(fake);
+		return PW_CODE_ACCESS_ACCEPT;
+	}
+
+	/*
 	 *	Move to the provisioning stage only if we have a final result.
+	 *
+	 *	When an optional method failed, our final Crypto-Binding was not sent with
+	 *	an Intermediate-Result, so the peer need not send one back.
 	 */
 	if ((t->stage == AUTHENTICATION) && t->result_final) {
-		if (gotcryptobinding && gotintermedresult) t->stage = PROVISIONING;
+		if (gotcryptobinding && (gotintermedresult || t->optional_failed)) t->stage = PROVISIONING;
 		/* rollback if we have an EAP sequence (chaining) */
 		if (t->stage == PROVISIONING && !gotresult && vp) t->stage = AUTHENTICATION;
 	}

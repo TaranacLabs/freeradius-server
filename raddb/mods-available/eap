@@ -1674,6 +1674,28 @@ eap {
 	#	identity_types = "machine,user"
 
 		#
+		#  What to do when the optional method in "identity_types"
+		#  is tried, but fails.  For example, "machine,?user" where
+		#  the machine authenticates, but the user's password is
+		#  wrong.
+		#
+		#    reject   - reject the whole session.  This is the default.
+		#
+		#    continue - the session finishes on the previous method,
+		#               and &session-state:TEAP-Type-{Machine,User}
+		#               is set to 'Failed', so that policy in
+		#               "post-auth" can decide what access to give.
+		#
+		#  With "continue", the server sends Intermediate-Result =
+		#  Failure for the failed method, and after the reply,
+		#  Crypto-Binding and Result = Success (RFC 9930 section 3.6.2).
+		#  This only applies after a previous method succeeded.  A
+		#  failure of a method which is not optional always rejects
+		#  the session.
+		#
+	#	optional_method_failure = reject
+
+		#
 		#  Set the EAP type for user / machine authentication.
 		#
 		#  If set, these values over-ride "default_eap_type"
