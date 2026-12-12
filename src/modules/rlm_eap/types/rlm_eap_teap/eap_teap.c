@@ -371,6 +371,7 @@ static int eap_teap_verify(REQUEST *request, tls_session_t *tls_session, uint8_t
 	uint32_t present = 0;
 	uint32_t error = 0;
 	uint16_t status = 0;
+	uint16_t iresult_status = 0;
 
 	rad_assert(sizeof(present) * 8 > EAP_TEAP_TLV_MAX);
 
@@ -463,8 +464,13 @@ unexpected:
 				return RLM_MODULE_INVALID;
 			}
 
-			status = (data[0] << 8) | data[1];
-			if (status == 0) goto unknown_value;
+			if (attr == EAP_TEAP_TLV_INTERMED_RESULT) {
+				iresult_status = (data[0] << 8) | data[1];
+				if (iresult_status == 0) goto unknown_iresult_value;
+			} else {
+				status = (data[0] << 8) | data[1];
+				if (status == 0) goto unknown_value;
+			}
 		}
 
 		/*
@@ -553,6 +559,28 @@ unexpected:
 		if (status != EAP_TEAP_TLV_RESULT_SUCCESS) {
 		unknown_value:
 			REDEBUG("Phase 2: Received Result TLV from peer with unknown value %u.  Rejecting request.", status);
+			return RLM_MODULE_REJECT;
+		}
+	}
+
+	/*
+	 *	The Intermediate-Result TLV has its own status.  Sharing one variable with
+	 *	the Result TLV meant that whichever came last decided, e.g. Intermediate-Result
+	 *	= Failure followed by Result = Success passed this check.
+	 */
+	if (iresult_status) {
+		if (iresult_status == EAP_TEAP_TLV_RESULT_FAILURE) {
+			if (error) {
+				REDEBUG("Phase 2: Received Intermediate-Result TLV from peer which indicates failure with error %u.  Rejecting request.", error);
+			} else {
+				REDEBUG("Phase 2: Received Intermediate-Result TLV from peer which indicates failure.  Rejecting request.");
+			}
+			return RLM_MODULE_REJECT;
+		}
+
+		if (iresult_status != EAP_TEAP_TLV_RESULT_SUCCESS) {
+		unknown_iresult_value:
+			REDEBUG("Phase 2: Received Intermediate-Result TLV from peer with unknown value %u.  Rejecting request.", iresult_status);
 			return RLM_MODULE_REJECT;
 		}
 	}
