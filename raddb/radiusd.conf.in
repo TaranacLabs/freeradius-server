@@ -1065,6 +1065,38 @@ thread pool {
 	#
 #	max_queue_size = 65536
 
+	#  session_queues: Queue requests by what they are, rather than
+	#  by which socket they came in on.
+	#
+	#  By default, a thread takes a request from the queue of the
+	#  highest priority which is not empty: Status-Server first,
+	#  then replies from home servers, then everything from
+	#  authentication sockets, and only then everything from
+	#  accounting sockets.  When the server is overloaded, accounting
+	#  is not processed at all, and a multi-round session such as EAP
+	#  competes with every new login for each of its rounds.
+	#
+	#  With "session_queues = yes", requests from authentication and
+	#  accounting sockets are queued as follows, in this order:
+	#
+	#    * an Access-Request which continues a session: it carries a
+	#      State attribute and a Message-Authenticator which is valid
+	#      for the client's secret.  A session which the server has
+	#      begun is finished before new work is started.
+	#
+	#    * everything else: new Access-Requests and
+	#      Accounting-Requests share one queue, in the order in which
+	#      they arrived.  Under overload, each gets its share.
+	#
+	#  Status-Server and replies from home servers still go first.
+	#  The order only matters when requests wait for a thread, which
+	#  is when "max_queue_time" also matters.
+	#
+	#  With this option, the "auth" and "acct" queue lengths in
+	#  "radmin" "stats queue" are those of the two queues above.
+	#
+#	session_queues = no
+
 	#  Clean up old threads periodically.  For no reason other than
 	#  it might be useful.
 	#
