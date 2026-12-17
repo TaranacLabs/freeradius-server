@@ -1270,6 +1270,15 @@ static void request_queue_or_run(REQUEST *request,
 			if (request_enqueue(request)) return;
 
 			/*
+			 *	request_enqueue() marked the request QUEUED,
+			 *	but no thread will ever see it.  Left QUEUED,
+			 *	request_done() would wait for a thread
+			 *	forever, re-arming its timer, and the request
+			 *	would never be freed.
+			 */
+			request->child_state = REQUEST_DONE;
+
+			/*
 			 *	Enqueuing failed.  If we can't send a Protocol-Error, OR if the request is an
 			 *	internal one, then just mark it as done.
 			 */
