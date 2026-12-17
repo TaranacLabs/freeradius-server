@@ -235,6 +235,32 @@ pidfile = ${run_dir}/${name}.pid
 #
 max_request_time = 30
 
+#  max_queue_time: The maximum time (in seconds) a request may wait
+#  for a thread before it is processed.
+#
+#  When the server receives requests faster than it can process them,
+#  they wait in a queue.  Without this limit, the wait only grows, and
+#  the server spends its time on requests which the client has given up
+#  on, while the client retransmits them.  With it, a request which no
+#  thread has taken within max_queue_time of being received is
+#  discarded without a reply, and a warning is logged.  The client
+#  retransmits it, or fails over to another server.  The server then
+#  answers what it can, within max_queue_time plus processing time,
+#  instead of answering nothing in time.
+#
+#  A request which a thread has started to process is never discarded
+#  by this limit: only max_request_time applies to it.
+#
+#  Set it below the time your clients wait for a reply before they
+#  retransmit or fail over: a reply sent later than that is often
+#  wasted work.
+#
+#  It must be less than max_request_time.  0 means no limit.
+#
+#  Useful range of values: 0, or 2 to 10
+#
+#max_queue_time = 0
+
 #  cleanup_delay: The time to wait (in seconds) before cleaning up
 #  a reply which was sent to the NAS.
 #

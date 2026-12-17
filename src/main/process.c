@@ -124,7 +124,8 @@ static char const *child_state_names[REQUEST_CHILD_NUM_STATES] = {
 	"proxied",
 	"reject-delay",
 	"cleanup-delay",
-	"done"
+	"done",
+	"expired"
 };
 
 static NEVER_RETURNS void _rad_panic(char const *file, unsigned int line, char const *msg)
@@ -415,6 +416,7 @@ static void sd_watchdog_event(void *ctx)
 #endif
 
 static uint64_t request_num_counter = 1;
+
 #ifdef WITH_PROXY
 static int request_will_proxy(REQUEST *request) CC_HINT(nonnull);
 static int request_proxy(REQUEST *request) CC_HINT(nonnull);
@@ -990,8 +992,11 @@ void request_done(REQUEST *request, int original)
 
 	/*
 	 *	If the child is still running, wait for it to be finished.
+	 *	An expired request is still in the queue: wait for the
+	 *	thread which takes it out.
 	 */
-	if (spawn_flag && (request->child_state <= REQUEST_RUNNING)) {
+	if (spawn_flag && ((request->child_state <= REQUEST_RUNNING) ||
+			   (request->child_state == REQUEST_EXPIRED))) {
 		gettimeofday(&now, NULL);
 #ifdef WITH_PROXY
 	wait_some_more:
@@ -1212,8 +1217,69 @@ static bool request_max_time(REQUEST *request)
 	tv_add(&when, request->delay);
 	request->delay += request->delay >> 1;
 	LIMIT_DELAY;
+
+	/*
+	 *	A request which is still queued is checked again
+	 *	exactly when its max_queue_time runs out, and not
+	 *	at the next step of the back-off.
+	 */
+	if (request->root->max_queue_time && (request->child_state == REQUEST_QUEUED)) {
+		struct timeval deadline;
+
+		deadline = request->packet->timestamp;
+		deadline.tv_sec += request->root->max_queue_time;
+		if (timercmp(&deadline, &now, >) && timercmp(&deadline, &when, <)) when = deadline;
+	}
+
 	STATE_MACHINE_TIMER;
 	return false;
+}
+
+/*
+ *	Enforce max_queue_time.
+ *
+ *	A request which no thread has taken from the queue by then is
+ *	discarded without being processed, and without a reply.  Its
+ *	client has probably given up on it already, and if not, it
+ *	retransmits: the retransmission is a new request, as this one
+ *	is no longer in the request hash.  Processing it anyway would
+ *	only delay the requests behind it, until all of them are older
+ *	than the client waits.
+ *
+ *	A request which a thread has taken is never touched here.
+ */
+static bool request_queue_expired(REQUEST *request)
+{
+	struct timeval now, when;
+
+	VERIFY_REQUEST(request);
+	ASSERT_MASTER;
+
+	if (!request->root->max_queue_time) return false;
+	if (request->child_state != REQUEST_QUEUED) return false;
+	if (request->packet->dst_port == 0) return false; /* internal */
+#ifdef WITH_PROXY
+	if (request->proxy) return false;
+#endif
+
+	fr_event_now(el, &now);
+	when = request->packet->timestamp;
+	when.tv_sec += request->root->max_queue_time;
+	if (timercmp(&now, &when, <)) return false;
+
+	/*
+	 *	A thread may be taking the request from the queue at
+	 *	this very moment.  If it moved the request out of
+	 *	QUEUED first, the request runs.
+	 */
+	if (!request_child_state_swap(request, REQUEST_QUEUED, REQUEST_EXPIRED)) return false;
+
+	RATE_LIMIT(WARN("Discarding request %u from client %s port %d - ID: %u: no thread took it in "
+			"max_queue_time (%u seconds)", request->number, request->client->shortname,
+			request->packet->src_port, request->packet->id, request->root->max_queue_time));
+
+	request_done(request, FR_ACTION_MAX_TIME);
+	return true;
 }
 
 static void request_queue_or_run(REQUEST *request,
@@ -1978,6 +2044,7 @@ static void request_running(REQUEST *request, int action)
 
 	switch (action) {
 	case FR_ACTION_TIMER:
+		if (request_queue_expired(request)) break;
 		(void) request_max_time(request);
 		break;
 
