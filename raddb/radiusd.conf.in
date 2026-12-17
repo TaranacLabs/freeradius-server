@@ -297,6 +297,20 @@ cleanup_delay = 5
 #
 #  Useful range of values: 256 to infinity
 #
+#  Requests which the server drops without processing them are
+#  counted, by why and by packet type: "expired" (max_queue_time),
+#  "max_requests" (the limit above), and "queue_full" (the thread
+#  pool's max_queue_size).  10 seconds after the first drop since the
+#  last such line, and once at exit, the server logs one line with the
+#  totals since it started, and the number of requests it is keeping
+#  track of.  While nothing is dropped, nothing is logged:
+#
+#    Overload: expired auth=0 acct=0 other=0; max_requests auth=0 acct=0 other=0; queue_full auth=0 acct=0 other=0; table=0
+#
+#  "auth" counts Access-Requests, "acct" Accounting-Requests, and
+#  "other" everything else.  The format of this line is stable.  The
+#  same numbers are shown by "radmin" "stats queue".
+#
 max_requests = 16384
 
 #  hostname_lookups: Log the names of clients or just their IP addresses
