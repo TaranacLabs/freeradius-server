@@ -377,6 +377,14 @@ static bool request_continues_session(REQUEST *request)
 	 */
 	if (!request->listener || (request->listener->type != RAD_LISTEN_AUTH)) return false;
 
+	/*
+	 *	Nor a packet which the receive path refused, and which
+	 *	only runs through "refused_virtual_server".  Most such
+	 *	packets fail the checks below anyway, but this does not
+	 *	depend on it.
+	 */
+	if (fr_pair_find_by_num(packet->vps, PW_REFUSED_REASON, 0, TAG_ANY)) return false;
+
 #ifdef WITH_RADIUSV11
 	if (packet->radiusv11) return false;
 #endif
