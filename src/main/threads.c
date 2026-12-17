@@ -646,7 +646,8 @@ static int request_fifo_discard(int priority, bool lower, time_t now)
 			request = fr_fifo_pop(thread_pool.fifo[i]);
 			if (!request) continue;
 
-			fr_assert(request->child_state == REQUEST_QUEUED);
+			fr_assert((request->child_state == REQUEST_QUEUED) ||
+				  (request->child_state == REQUEST_EXPIRED));
 
 			request->master_state = REQUEST_STOP_PROCESSING;
 			fr_dlist_insert_tail(&free_list, &request->entry);
@@ -738,7 +739,13 @@ static int request_dequeue(REQUEST **prequest, bool worker)
 
 		VERIFY_REQUEST(request);
 
-		if (request->master_state != REQUEST_STOP_PROCESSING) {
+		/*
+		 *	The main thread may have discarded the request
+		 *	(max_queue_time) just now.  If so, it is no
+		 *	longer QUEUED, and we must not run it.
+		 */
+		if ((request->master_state != REQUEST_STOP_PROCESSING) &&
+		    request_child_state_swap(request, REQUEST_QUEUED, REQUEST_RUNNING)) {
 			break;
 		}
 
@@ -812,7 +819,12 @@ static int request_dequeue(REQUEST **prequest, bool worker)
 		rad_assert(thread_pool.num_queued > 0);
 		thread_pool.num_queued--;
 
-		if (request->master_state == REQUEST_STOP_PROCESSING) {
+		/*
+		 *	See above: a request which is no longer QUEUED
+		 *	was discarded by the main thread.
+		 */
+		if ((request->master_state == REQUEST_STOP_PROCESSING) ||
+		    !request_child_state_swap(request, REQUEST_QUEUED, REQUEST_RUNNING)) {
 			fr_dlist_insert_tail(&free_list, &request->entry);
 			request = NULL;
 			continue;
@@ -846,11 +858,10 @@ static int request_dequeue(REQUEST **prequest, bool worker)
 
 	rad_assert(*prequest != NULL);
 	rad_assert(request->magic == REQUEST_MAGIC);
-	rad_assert(request->child_state == REQUEST_QUEUED);
+	rad_assert(request->child_state == REQUEST_RUNNING); /* set above */
 
 	request->component = "<core>";
 	request->module = "";
-	request->child_state = REQUEST_RUNNING;
 
 	/*
 	 *	The thread is currently processing a request.

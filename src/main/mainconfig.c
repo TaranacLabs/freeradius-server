@@ -269,6 +269,7 @@ static const CONF_PARSER server_config[] = {
 	{ "hostname_lookups", FR_CONF_POINTER(PW_TYPE_BOOLEAN, &fr_dns_lookups), "no" },
 	{ "max_request_time", FR_CONF_POINTER(PW_TYPE_INTEGER, &main_config.max_request_time), STRINGIFY(MAX_REQUEST_TIME) },
 	{ "proxy_dedup_window", FR_CONF_POINTER(PW_TYPE_INTEGER, &main_config.proxy_dedup_window), "1" },
+	{ "max_queue_time", FR_CONF_POINTER(PW_TYPE_INTEGER, &main_config.max_queue_time), "0" },
 	{ "cleanup_delay", FR_CONF_POINTER(PW_TYPE_INTEGER, &main_config.cleanup_delay), STRINGIFY(CLEANUP_DELAY) },
 	{ "max_requests", FR_CONF_POINTER(PW_TYPE_INTEGER, &main_config.max_requests), STRINGIFY(MAX_REQUESTS) },
 #ifndef HAVE_KQUEUE
@@ -1222,6 +1223,14 @@ do {\
 
 	FR_INTEGER_COND_CHECK("max_request_time", main_config.max_request_time,
 			      (main_config.max_request_time != 0), 100);
+
+	/*
+	 *	max_queue_time is part of max_request_time, so it must
+	 *	be shorter.  Zero means "no limit", as before.
+	 */
+	FR_INTEGER_COND_CHECK("max_queue_time", main_config.max_queue_time,
+			      (main_config.max_queue_time < main_config.max_request_time),
+			      main_config.max_request_time - 1);
 
 	/*
 	 *	reject_delay can be zero.  OR 1 though 10.

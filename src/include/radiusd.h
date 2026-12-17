@@ -142,6 +142,8 @@ typedef struct main_config {
 
 	uint32_t	max_request_time;		//!< How long a request can be processed for before
 							//!< timing out.
+	uint32_t	max_queue_time;			//!< How long a request may wait for a thread before
+							//!< it is discarded without being processed.
 	uint32_t	cleanup_delay;			//!< How long before cleaning up cached responses.
 	uint32_t	max_requests;
 
@@ -221,9 +223,11 @@ typedef enum {
 	REQUEST_PROXIED,
 	REQUEST_RESPONSE_DELAY,
 	REQUEST_CLEANUP_DELAY,
-	REQUEST_DONE
+	REQUEST_DONE,
+	REQUEST_EXPIRED				//!< was queued for longer than max_queue_time.  Still in
+						//!< the queue, and a thread will discard it.
 } rad_child_state_t;
-#define REQUEST_CHILD_NUM_STATES (REQUEST_DONE + 1)
+#define REQUEST_CHILD_NUM_STATES (REQUEST_EXPIRED + 1)
 
 struct rad_request {
 #ifndef NDEBUG
@@ -330,6 +334,20 @@ struct rad_request {
 #endif
 	fr_dlist_t		entry;		//!< for the free list
 };				/* REQUEST typedef */
+
+/** Move a request from one child state to another, if it is still in the first
+ *
+ * A queued request can be claimed at the same time by a thread which takes it
+ * from the queue, and by the main thread which discards it after
+ * max_queue_time.  Only the one which moves it out of REQUEST_QUEUED owns it.
+ *
+ * @return true if child_state was "from", and is now "to".
+ */
+static inline bool request_child_state_swap(REQUEST *request, rad_child_state_t from, rad_child_state_t to)
+{
+	return __atomic_compare_exchange_n(&request->child_state, &from, to, false,
+					   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
 
 #define RAD_REQUEST_LVL_NONE	(0)		//!< No debug messages should be printed.
 #define RAD_REQUEST_LVL_DEBUG	(1)
