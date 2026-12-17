@@ -2398,6 +2398,7 @@ static int command_print_stats(rad_listen_t *listener, fr_stats_t *stats,
 static int command_stats_queue(rad_listen_t *listener, UNUSED int argc, UNUSED char *argv[])
 {
 	int array[RAD_LISTEN_MAX], pps[2];
+	fr_overload_stats_t overload;
 
 	thread_pool_queue_stats(array, pps);
 
@@ -2409,6 +2410,22 @@ static int command_stats_queue(rad_listen_t *listener, UNUSED int argc, UNUSED c
 
 	cprintf(listener, "queue_pps_in\t\t%d\n", pps[0]);
 	cprintf(listener, "queue_pps_out\t\t%d\n", pps[1]);
+
+	/*
+	 *	Requests dropped without being processed, since start.
+	 */
+	request_overload_stats(&overload);
+
+	cprintf(listener, "expired_auth\t\t%" PRIu64 "\n", overload.expired[0]);
+	cprintf(listener, "expired_acct\t\t%" PRIu64 "\n", overload.expired[1]);
+	cprintf(listener, "expired_other\t\t%" PRIu64 "\n", overload.expired[2]);
+	cprintf(listener, "max_requests_auth\t%" PRIu64 "\n", overload.max_requests[0]);
+	cprintf(listener, "max_requests_acct\t%" PRIu64 "\n", overload.max_requests[1]);
+	cprintf(listener, "max_requests_other\t%" PRIu64 "\n", overload.max_requests[2]);
+	cprintf(listener, "queue_full_auth\t\t%" PRIu64 "\n", overload.queue_full[0]);
+	cprintf(listener, "queue_full_acct\t\t%" PRIu64 "\n", overload.queue_full[1]);
+	cprintf(listener, "queue_full_other\t%" PRIu64 "\n", overload.queue_full[2]);
+	cprintf(listener, "requests_in_table\t%u\n", overload.table);
 
 	return CMD_OK;
 }

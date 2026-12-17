@@ -637,6 +637,20 @@ void radius_update_listener(rad_listen_t *listener);
 void revive_home_server(void *ctx);
 void mark_home_server_dead(home_server_t *home, struct timeval *when, bool down);
 
+/** Requests which the server dropped without processing them
+ *
+ * Counted since start by the main thread, by packet type: [0] Access-Request,
+ * [1] Accounting-Request, [2] anything else.
+ */
+typedef struct fr_overload_stats_t {
+	uint64_t	expired[3];		//!< no thread took it within max_queue_time.
+	uint64_t	max_requests[3];	//!< refused: the request table held max_requests.
+	uint64_t	queue_full[3];		//!< refused: the thread pool queue was full.
+	uint32_t	table;			//!< requests in the request table now.
+} fr_overload_stats_t;
+
+void request_overload_stats(fr_overload_stats_t *stats);
+
 /* evaluate.c */
 typedef struct fr_cond_t fr_cond_t;
 int radius_evaluate_tmpl(REQUEST *request, int modreturn, int depth,

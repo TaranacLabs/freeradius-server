@@ -417,6 +417,58 @@ static void sd_watchdog_event(void *ctx)
 
 static uint64_t request_num_counter = 1;
 
+/*
+ *	Requests which the server dropped without processing them, see
+ *	fr_overload_stats_t.  Only the main thread touches these.
+ */
+static fr_overload_stats_t overload;
+static fr_overload_stats_t overload_logged;
+static fr_event_t *overload_ev = NULL;
+
+#define OVERLOAD_LOG_INTERVAL (10)
+
+static int overload_type(RADIUS_PACKET const *packet)
+{
+	switch (packet->code) {
+	case PW_CODE_ACCESS_REQUEST:
+		return 0;
+
+	case PW_CODE_ACCOUNTING_REQUEST:
+		return 1;
+
+	default:
+		return 2;
+	}
+}
+
+static void overload_timer(void *ctx);
+
+/*
+ *	Count a drop.  The first drop after a line was logged arms a
+ *	one-shot timer, which logs the next line OVERLOAD_LOG_INTERVAL
+ *	seconds later.  No timer is pending while nothing is dropped,
+ *	so an idle server does not wake up for it, and in debug mode
+ *	it still says "Ready to process requests".
+ */
+static void overload_count(uint64_t counter[3], RADIUS_PACKET const *packet)
+{
+	struct timeval when;
+
+	ASSERT_MASTER;
+
+	counter[overload_type(packet)]++;
+
+	if (overload_ev || !el) return;
+
+	gettimeofday(&when, NULL);
+	when.tv_sec += OVERLOAD_LOG_INTERVAL;
+	if (!fr_event_insert(el, overload_timer, NULL, &when, &overload_ev)) {
+		ERROR("Failed to insert the overload log timer");
+	}
+}
+
+#define OVERLOAD_INC(_counter, _packet) overload_count(overload._counter, _packet)
+
 #ifdef WITH_PROXY
 static int request_will_proxy(REQUEST *request) CC_HINT(nonnull);
 static int request_proxy(REQUEST *request) CC_HINT(nonnull);
@@ -1278,6 +1330,7 @@ static bool request_queue_expired(REQUEST *request)
 			"max_queue_time (%u seconds)", request->number, request->client->shortname,
 			request->packet->src_port, request->packet->id, request->root->max_queue_time));
 
+	OVERLOAD_INC(expired, request->packet);
 	request_done(request, FR_ACTION_MAX_TIME);
 	return true;
 }
@@ -1343,6 +1396,7 @@ static void request_queue_or_run(REQUEST *request,
 			 *	would never be freed.
 			 */
 			request->child_state = REQUEST_DONE;
+			OVERLOAD_INC(queue_full, request->packet);
 
 			/*
 			 *	Enqueuing failed.  If we can't send a Protocol-Error, OR if the request is an
@@ -2316,6 +2370,7 @@ int request_receive(TALLOC_CTX *ctx, rad_listen_t *listener, RADIUS_PACKET *pack
 			   WARN("Please check the configuration file.\n"
 				"\tThe value for 'max_requests' is probably set too low.\n"));
 
+		OVERLOAD_INC(max_requests, packet);
 		exec_trigger(NULL, NULL, "server.max_requests", true);
 		return 0;
 	}
@@ -7254,6 +7309,54 @@ static void check_proxy(rad_listen_t *head)
 }
 #endif
 
+void request_overload_stats(fr_overload_stats_t *stats)
+{
+	ASSERT_MASTER;
+
+	*stats = overload;
+	stats->table = pl ? rbtree_num_elements(pl) : 0;
+}
+
+/*
+ *	One line with every counter, and the number of requests in the
+ *	request table.  The counters are totals since the server
+ *	started.  The format is stable: programs read it.
+ */
+static void overload_log(void)
+{
+	fr_overload_stats_t stats;
+
+	request_overload_stats(&stats);
+
+	INFO("Overload: expired auth=%" PRIu64 " acct=%" PRIu64 " other=%" PRIu64
+	     "; max_requests auth=%" PRIu64 " acct=%" PRIu64 " other=%" PRIu64
+	     "; queue_full auth=%" PRIu64 " acct=%" PRIu64 " other=%" PRIu64 "; table=%u",
+	     stats.expired[0], stats.expired[1], stats.expired[2],
+	     stats.max_requests[0], stats.max_requests[1], stats.max_requests[2],
+	     stats.queue_full[0], stats.queue_full[1], stats.queue_full[2],
+	     stats.table);
+
+	memcpy(overload_logged.expired, overload.expired, sizeof(overload.expired));
+	memcpy(overload_logged.max_requests, overload.max_requests, sizeof(overload.max_requests));
+	memcpy(overload_logged.queue_full, overload.queue_full, sizeof(overload.queue_full));
+}
+
+/*
+ *	OVERLOAD_LOG_INTERVAL seconds after the first drop since the
+ *	last line, log the counters.  Not rate limited, so that the log
+ *	has every drop.  Not re-armed here: the next drop arms it.
+ */
+static void overload_timer(UNUSED void *ctx)
+{
+	ASSERT_MASTER;
+
+	if ((memcmp(overload_logged.expired, overload.expired, sizeof(overload.expired)) != 0) ||
+	    (memcmp(overload_logged.max_requests, overload.max_requests, sizeof(overload.max_requests)) != 0) ||
+	    (memcmp(overload_logged.queue_full, overload.queue_full, sizeof(overload.queue_full)) != 0)) {
+		overload_log();
+	}
+}
+
 int radius_event_start(CONF_SECTION *cs, bool have_children)
 {
 	rad_listen_t *head = NULL;
@@ -7495,6 +7598,14 @@ static int request_delete_cb(UNUSED void *ctx, void *data)
 void radius_event_free(void)
 {
 	ASSERT_MASTER;
+
+	/*
+	 *	The last line, which counts everything up to the exit.
+	 */
+	if (pl) {
+		if (overload_ev) fr_event_delete(el, &overload_ev);
+		overload_log();
+	}
 
 #ifdef HAVE_PTHREAD_H
 	/*
