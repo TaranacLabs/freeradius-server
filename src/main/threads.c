@@ -32,6 +32,7 @@ USES_APPLE_DEPRECATED_API	/* OpenSSL API has been deprecated by Apple */
 #endif
 
 #include <freeradius-devel/rad_assert.h>
+#include <freeradius-devel/md5.h>
 
 /*
  *	Other OS's have sem_init, OS X doesn't.
@@ -181,6 +182,7 @@ typedef struct THREAD_POOL {
 	sem_t		semaphore;
 
 	uint32_t	max_queue_size;
+	bool		session_queues;
 
 #ifndef HAVE_STDATOMIC_H
 	/*
@@ -217,6 +219,7 @@ static const CONF_PARSER thread_config[] = {
 	{ "max_requests_per_server", FR_CONF_POINTER(PW_TYPE_INTEGER, &thread_pool.max_requests_per_thread), "0" },
 	{ "cleanup_delay", FR_CONF_POINTER(PW_TYPE_INTEGER, &thread_pool.cleanup_delay), "5" },
 	{ "max_queue_size", FR_CONF_POINTER(PW_TYPE_INTEGER, &thread_pool.max_queue_size), "65536" },
+	{ "session_queues", FR_CONF_POINTER(PW_TYPE_BOOLEAN, &thread_pool.session_queues), "no" },
 #ifdef WITH_STATS
 #ifdef WITH_ACCOUNTING
 	{ "auto_limit_acct", FR_CONF_POINTER(PW_TYPE_BOOLEAN, &thread_pool.auto_limit_acct), NULL },
@@ -342,6 +345,109 @@ static void reap_children(void)
 }
 
 /*
+ *	Whether an Access-Request continues a session which a server
+ *	has started with an Access-Challenge: it carries a State, and a
+ *	Message-Authenticator which verifies with the client's secret.
+ *
+ *	The packet has not been verified yet: that happens later, in a
+ *	worker thread.  Without the Message-Authenticator check, any
+ *	packet which claims to come from a client, and carries any
+ *	State, would go ahead of every new request.  HMAC-MD5 over one
+ *	packet is cheap enough for the main thread, and every EAP
+ *	packet carries a Message-Authenticator.
+ *
+ *	The State is not looked up: a State is often not in the
+ *	server's own list of states (fr_state), e.g. for EAP without
+ *	session-state, so its absence there does not mean the session
+ *	is gone.
+ */
+static bool request_continues_session(REQUEST *request)
+{
+	RADIUS_PACKET	*packet = request->packet;
+	uint8_t const	*attr, *end;
+	uint8_t const	*state = NULL, *msg_auth = NULL;
+	char const	*secret;
+	uint8_t		buffer[MAX_PACKET_LEN];
+	uint8_t		digest[AUTH_VECTOR_LEN];
+
+	if (packet->code != PW_CODE_ACCESS_REQUEST) return false;
+
+	/*
+	 *	Only from an authentication socket.
+	 */
+	if (!request->listener || (request->listener->type != RAD_LISTEN_AUTH)) return false;
+
+#ifdef WITH_RADIUSV11
+	if (packet->radiusv11) return false;
+#endif
+
+	if (!packet->data || (packet->data_len < 20) || (packet->data_len > sizeof(buffer))) {
+		return false;
+	}
+
+	if (!request->client) return false;
+	secret = request->client->secret;
+	if (!secret || !*secret) return false;
+
+	end = packet->data + packet->data_len;
+	for (attr = packet->data + 20; attr < end; attr += attr[1]) { /* after the header */
+		if (((end - attr) < 2) || (attr[1] < 2) || (attr[1] > (end - attr))) return false;
+
+		switch (attr[0]) {
+		case PW_STATE:
+			state = attr;
+			break;
+
+		case PW_MESSAGE_AUTHENTICATOR:
+			if (msg_auth || (attr[1] != (2 + AUTH_VECTOR_LEN))) return false;
+			msg_auth = attr;
+			break;
+
+		default:
+			break;
+		}
+	}
+
+	if (!state || !msg_auth) return false;
+
+	/*
+	 *	Calculate it over a copy, as the packet is not ours to
+	 *	change.
+	 */
+	memcpy(buffer, packet->data, packet->data_len);
+	memset(buffer + (msg_auth - packet->data) + 2, 0, AUTH_VECTOR_LEN);
+	fr_hmac_md5(digest, buffer, packet->data_len, (uint8_t const *) secret, strlen(secret));
+
+	return (rad_digest_cmp(digest, msg_auth + 2, AUTH_VECTOR_LEN) == 0);
+}
+
+/*
+ *	Which queue a request goes to, with "session_queues".
+ *
+ *	Requests from authentication and accounting sockets are queued
+ *	by what they are, not by which socket they came in on.  An
+ *	Access-Request which continues a session goes to the auth queue,
+ *	ahead of new work, so that a session which the server has begun
+ *	is finished.  Every other request from those sockets (a new
+ *	Access-Request, an Accounting-Request, or anything else) goes to
+ *	the acct queue, so that they are processed in the order in which
+ *	they arrived, and neither of them starves the other.
+ *
+ *	Status-Server (priority 0), proxied requests and other sockets
+ *	keep their queue.
+ */
+static RAD_LISTEN_TYPE request_session_queue(REQUEST *request)
+{
+	if ((request->priority != RAD_LISTEN_AUTH) && (request->priority != RAD_LISTEN_ACCT)) {
+		return request->priority;
+	}
+
+	if (request_continues_session(request)) return RAD_LISTEN_AUTH;
+
+	return RAD_LISTEN_ACCT;
+}
+
+/*
  *	Add a request to the list of waiting requests.
  *	This function gets called ONLY from the main handler thread...
  *
@@ -377,6 +483,8 @@ int request_enqueue(REQUEST *request)
 		thread_pool_manage(now);
 		managed = true;
 	}
+
+	if (thread_pool.session_queues) request->priority = request_session_queue(request);
 
 	/*
 	 *	Update the request state.
